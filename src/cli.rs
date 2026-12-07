@@ -1,8 +1,8 @@
 use clap::{Command, arg, crate_version};
 
 pub fn cli() -> Command {
-    Command::new("wlctl")
-        .about("TUI for managing WiFi using NetworkManager")
+    Command::new("wlctl-ethernet")
+        .about("TUI for managing wired and wireless connections using NetworkManager")
         .version(crate_version!())
         // Root-level args (--mode) are for launching the TUI; they do not apply
         // when a subcommand like `doctor` is used.
@@ -11,11 +11,11 @@ pub fn cli() -> Command {
             arg!(--mode <mode>)
                 .short('m')
                 .required(false)
-                .help("Device mode")
-                .value_parser(["station", "ap"]),
+                .help("View to open (ethernet is the default; station/ap need WiFi hardware)")
+                .value_parser(["ethernet", "wired", "station", "ap"]),
         )
         .subcommand(
             Command::new("doctor")
-                .about("Diagnose why your WiFi isn't working (rfkill, driver, DHCP, DNS, ...)"),
+                .about("Diagnose why the network isn't working (driver, DHCP, DNS, ...)"),
         )
 }

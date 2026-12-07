@@ -36,6 +36,9 @@ pub struct Config {
 
     #[serde(default)]
     pub ap: AccessPoint,
+
+    #[serde(default)]
+    pub ethernet: Ethernet,
 }
 
 fn default_switch_mode() -> char {
@@ -43,7 +46,7 @@ fn default_switch_mode() -> char {
 }
 
 fn default_device_mode() -> String {
-    "station".to_string()
+    "ethernet".to_string()
 }
 
 fn default_esc_quit() -> bool {
@@ -234,6 +237,46 @@ fn default_ap_stop() -> char {
     'x'
 }
 
+// Ethernet (primary view of this fork)
+#[derive(Deserialize, Debug)]
+pub struct Ethernet {
+    #[serde(default = "default_ethernet_new")]
+    pub new: char,
+    #[serde(default = "default_ethernet_edit")]
+    pub edit: char,
+    #[serde(default = "default_ethernet_delete")]
+    pub delete: char,
+    #[serde(default = "default_ethernet_autoconnect")]
+    pub autoconnect: char,
+}
+
+impl Default for Ethernet {
+    fn default() -> Self {
+        Self {
+            new: default_ethernet_new(),
+            edit: default_ethernet_edit(),
+            delete: default_ethernet_delete(),
+            autoconnect: default_ethernet_autoconnect(),
+        }
+    }
+}
+
+fn default_ethernet_new() -> char {
+    'n'
+}
+
+fn default_ethernet_edit() -> char {
+    'e'
+}
+
+fn default_ethernet_delete() -> char {
+    'd'
+}
+
+fn default_ethernet_autoconnect() -> char {
+    't'
+}
+
 impl Config {
     /// How often to re-read NetworkManager state.
     pub fn refresh_interval(&self) -> Duration {
@@ -274,6 +317,7 @@ impl Default for Config {
             device: Device::default(),
             station: Station::default(),
             ap: AccessPoint::default(),
+            ethernet: Ethernet::default(),
         }
     }
 }
@@ -375,6 +419,10 @@ mod tests {
             defaults.station.start_scanning
         );
         assert_eq!(config.ap.start, defaults.ap.start);
+        assert_eq!(config.ethernet.new, defaults.ethernet.new);
+        assert_eq!(config.ethernet.edit, defaults.ethernet.edit);
+        assert_eq!(config.ethernet.delete, defaults.ethernet.delete);
+        assert_eq!(config.ethernet.autoconnect, defaults.ethernet.autoconnect);
     }
 
     /// A half-filled nested table has to merge with the defaults the way a
@@ -395,6 +443,17 @@ mod tests {
             config.station.new_network.show_all,
             defaults.station.new_network.show_all
         );
+    }
+
+    #[test]
+    fn partial_ethernet_table_fills_remaining_bindings() {
+        let (config, error) = parse("[ethernet]\nedit = 'E'\n");
+        let defaults = Config::default();
+
+        assert!(error.is_none(), "partial table rejected: {error:?}");
+        assert_eq!(config.ethernet.edit, 'E');
+        assert_eq!(config.ethernet.new, defaults.ethernet.new);
+        assert_eq!(config.mode, defaults.mode);
     }
 
     #[test]

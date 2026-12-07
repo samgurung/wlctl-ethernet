@@ -23,6 +23,18 @@ pub struct Adapter {
 }
 
 impl Adapter {
+    /// Placeholder for the wired view, which has no WiFi adapter to inspect.
+    pub fn empty(config: Arc<Config>) -> Self {
+        Self {
+            device_path: String::new(),
+            name: String::new(),
+            driver: None,
+            vendor: None,
+            supported_modes: Vec::new(),
+            config,
+        }
+    }
+
     pub async fn new(
         client: Arc<NMClient>,
         device_path: String,

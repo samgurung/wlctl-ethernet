@@ -12,6 +12,7 @@ pub mod dbus_interfaces;
 pub mod snapshot;
 pub mod types;
 pub mod wifi;
+pub mod wired;
 
 pub use snapshot::NmSnapshot;
 pub use types::*;
@@ -29,21 +30,21 @@ struct PhysicalLink {
 
 /// Reads a string field out of one NetworkManager settings section, returning
 /// `None` if the key is absent or not string-convertible.
-fn setting_str(section: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+pub(crate) fn setting_str(section: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
     let value = section.get(key)?.try_clone().ok()?;
     String::try_from(value).ok()
 }
 
 /// Reads a boolean field out of one NetworkManager settings section, returning
 /// `None` if the key is absent or not bool-convertible.
-fn setting_bool(section: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
+pub(crate) fn setting_bool(section: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
     let value = section.get(key)?.try_clone().ok()?;
     bool::try_from(value).ok()
 }
 
 /// Reads a `u64` field out of one NetworkManager settings section, returning
 /// `None` if the key is absent or not convertible.
-fn setting_u64(section: &HashMap<String, OwnedValue>, key: &str) -> Option<u64> {
+pub(crate) fn setting_u64(section: &HashMap<String, OwnedValue>, key: &str) -> Option<u64> {
     let value = section.get(key)?.try_clone().ok()?;
     u64::try_from(value).ok()
 }
@@ -53,7 +54,7 @@ fn setting_u64(section: &HashMap<String, OwnedValue>, key: &str) -> Option<u64> 
 /// bytes must equal the address in network order — that's the native-endian
 /// reading of the octets (`from_ne_bytes`), correct on both little- and
 /// big-endian hosts. IPv6 entries are skipped.
-fn ipv4_dns_words(dns: &[IpAddr]) -> Vec<u32> {
+pub(crate) fn ipv4_dns_words(dns: &[IpAddr]) -> Vec<u32> {
     dns.iter()
         .filter_map(|ip| match ip {
             IpAddr::V4(v) => Some(u32::from_ne_bytes(v.octets())),
@@ -64,7 +65,7 @@ fn ipv4_dns_words(dns: &[IpAddr]) -> Vec<u32> {
 
 /// Encodes the IPv6 entries of `dns` for NM's `ipv6.dns` property (`aay`): each
 /// address as its 16 raw bytes. IPv4 entries are skipped.
-fn ipv6_dns_bytes(dns: &[IpAddr]) -> Vec<Vec<u8>> {
+pub(crate) fn ipv6_dns_bytes(dns: &[IpAddr]) -> Vec<Vec<u8>> {
     dns.iter()
         .filter_map(|ip| match ip {
             IpAddr::V6(v) => Some(v.octets().to_vec()),
@@ -82,12 +83,22 @@ struct WifiConnectionCache {
     connections: Arc<[ConnectionInfo]>,
 }
 
+/// Saved wired profiles paired with the profile versions they were built from.
+/// Mirrors the WiFi cache: `GetSettings` is one round trip per profile, so the
+/// editor's per-tick refresh must not re-read an unchanged list.
+#[derive(Debug)]
+pub(crate) struct WiredConnectionCache {
+    pub(crate) versions: Vec<(String, Option<u64>)>,
+    pub(crate) connections: Arc<[WiredConnectionInfo]>,
+}
+
 /// Main NetworkManager client
 #[derive(Clone, Debug)]
 pub struct NMClient {
     connection: Connection,
-    // Shared across clones so the cache is process-wide.
+    // Shared across clones so the caches are process-wide.
     wifi_connection_cache: Arc<Mutex<Option<WifiConnectionCache>>>,
+    pub(crate) wired_connection_cache: Arc<Mutex<Option<WiredConnectionCache>>>,
 }
 
 impl NMClient {
@@ -114,6 +125,7 @@ impl NMClient {
         Ok(Self {
             connection,
             wifi_connection_cache: Arc::new(Mutex::new(None)),
+            wired_connection_cache: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -158,6 +170,44 @@ impl NMClient {
     pub async fn get_wifi_device(&self) -> Result<OwnedObjectPath> {
         let devices = self.get_wifi_devices().await?;
         devices.into_iter().next().context("No WiFi device found")
+    }
+
+    /// Get all wired Ethernet devices (`NM_DEVICE_TYPE_ETHERNET = 1`).
+    /// Prefer reading them from an [`NmSnapshot`] during a refresh; this is for
+    /// callers holding a single path or performing an action.
+    pub async fn get_ethernet_devices(&self) -> Result<Vec<OwnedObjectPath>> {
+        let proxy = Proxy::new(
+            &self.connection,
+            NM_BUS_NAME,
+            NM_PATH,
+            "org.freedesktop.NetworkManager",
+        )
+        .await?;
+
+        let devices: Vec<OwnedObjectPath> = proxy.call("GetDevices", &()).await?;
+        let mut ethernet_devices = Vec::new();
+        for device_path in devices {
+            let device_proxy = Proxy::new(
+                &self.connection,
+                NM_BUS_NAME,
+                device_path.as_str(),
+                "org.freedesktop.NetworkManager.Device",
+            )
+            .await?;
+            if device_proxy.get_property::<u32>("DeviceType").await? == 1 {
+                ethernet_devices.push(device_path);
+            }
+        }
+        Ok(ethernet_devices)
+    }
+
+    /// Get the first wired device, if the machine has one.
+    pub async fn get_ethernet_device(&self) -> Result<OwnedObjectPath> {
+        let devices = self.get_ethernet_devices().await?;
+        devices
+            .into_iter()
+            .next()
+            .context("No Ethernet device found")
     }
 
     /// Get device interface name
@@ -947,6 +997,60 @@ impl NMClient {
         Ok(())
     }
 
+    /// Create a saved connection from a complete settings map.
+    pub async fn add_connection(
+        &self,
+        settings: &HashMap<String, HashMap<String, OwnedValue>>,
+    ) -> Result<OwnedObjectPath> {
+        let proxy = Proxy::new(
+            &self.connection,
+            NM_BUS_NAME,
+            "/org/freedesktop/NetworkManager/Settings",
+            "org.freedesktop.NetworkManager.Settings",
+        )
+        .await?;
+
+        Ok(proxy.call("AddConnection", &(settings,)).await?)
+    }
+
+    /// Replace the supplied setting sections of an existing profile while
+    /// leaving every other section (secrets, 802.1x, proxy settings, …) intact.
+    pub async fn update_connection(
+        &self,
+        connection_path: &str,
+        sections: &HashMap<String, HashMap<String, OwnedValue>>,
+    ) -> Result<()> {
+        let proxy = Proxy::new(
+            &self.connection,
+            NM_BUS_NAME,
+            connection_path,
+            "org.freedesktop.NetworkManager.Settings.Connection",
+        )
+        .await?;
+
+        let mut settings: HashMap<String, HashMap<String, OwnedValue>> =
+            proxy.call("GetSettings", &()).await?;
+
+        if let Some(new_connection) = sections.get("connection")
+            && let Some(stored) = settings.get_mut("connection")
+        {
+            // Merge per key: UUID, type, permissions and any other keys the
+            // editor does not expose must survive an Update unchanged.
+            for (key, value) in new_connection {
+                if key != "type" {
+                    stored.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        for (name, section) in sections {
+            if name != "connection" {
+                settings.insert(name.clone(), section.clone());
+            }
+        }
+
+        Ok(proxy.call("Update", &(settings,)).await?)
+    }
+
     /// Delete a saved connection
     pub async fn delete_connection(&self, connection_path: &str) -> Result<()> {
         let proxy = Proxy::new(
@@ -1021,20 +1125,28 @@ impl NMClient {
             let interface = device_path
                 .as_deref()
                 .and_then(|path| snapshot.device_interface(path));
-            let ipv4 = match &device_path {
-                Some(path) => self
-                    .get_ip4_info(path)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|ip| ip.addresses.into_iter().next().map(|(addr, _)| addr)),
+            let ip4 = match &device_path {
+                Some(path) => self.get_ip4_info(path).await.ok().flatten(),
                 None => None,
             };
+            let ipv4 = ip4.as_ref().and_then(|ip| {
+                ip.addresses
+                    .first()
+                    .map(|(addr, prefix)| format!("{addr}/{prefix}"))
+            });
+            let gateway = ip4.as_ref().and_then(|ip| ip.gateway.clone());
+            let dns = ip4
+                .as_ref()
+                .map(|ip| ip.nameservers.clone())
+                .unwrap_or_default();
 
             return Ok(Some(EthernetInfo {
                 id: info.id,
                 interface,
                 ipv4,
+                device_path,
+                gateway,
+                dns,
             }));
         }
 

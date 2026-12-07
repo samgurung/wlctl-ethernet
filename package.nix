@@ -17,7 +17,7 @@ rustPlatform.buildRustPackage {
     description = cargo.description;
     homepage = cargo.repository;
     license = lib.licenses.gpl3Only;
-    mainProgram = "wlctl";
+    mainProgram = "wlctl-ethernet";
     platforms = lib.platforms.linux;
   };
 }

@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::device::Device;
 use crate::event::Event;
 use crate::mode::ap::APFocusedSection;
+use crate::mode::ethernet::EditorKeyResult;
 use crate::mode::station::share::Share;
 use crate::mode::station::speed_test::SpeedTest;
 use crate::mode::station::{KnownNetworkSelection, NewNetworkSelection};
@@ -105,11 +106,36 @@ async fn start_doctor(app: &mut App, sender: UnboundedSender<Event>) {
     app.focused_block = FocusedBlock::Doctor;
 
     let nm = app.client.clone();
-    let device_path = app.device.device_path.clone();
-    let interface = app.device.name.clone();
+    // In ethernet mode there is no WiFi device; point the checks at the wired
+    // link instead so doctor stays useful on machines without a radio.
+    let is_wireless = app.device.mode != Mode::Ethernet;
+    let (device_path, interface) = if !is_wireless {
+        let wired = app.wired.as_ref();
+        let path = wired
+            .and_then(|w| w.link.as_ref())
+            .and_then(|link| link.device_path.clone())
+            .or_else(|| {
+                wired
+                    .and_then(|w| w.devices.first())
+                    .map(|d| d.path.clone())
+            })
+            .unwrap_or_default();
+        let name = wired
+            .and_then(|w| w.link.as_ref())
+            .and_then(|link| link.interface.clone())
+            .or_else(|| {
+                wired
+                    .and_then(|w| w.devices.first())
+                    .map(|d| d.interface.clone())
+            })
+            .unwrap_or_default();
+        (path, name)
+    } else {
+        (app.device.device_path.clone(), app.device.name.clone())
+    };
 
     tokio::spawn(async move {
-        let results = doctor::check_now(nm, device_path, interface).await;
+        let results = doctor::check_now(nm, device_path, interface, is_wireless).await;
         let _ = sender.send(Event::DoctorCompleted { run_id, results });
     });
 }
@@ -124,6 +150,7 @@ fn is_navigational(focused: FocusedBlock) -> bool {
             | FocusedBlock::NewNetworks
             | FocusedBlock::AccessPoint
             | FocusedBlock::AccessPointConnectedDevices
+            | FocusedBlock::Ethernet
     )
 }
 
@@ -152,6 +179,12 @@ pub fn handle_paste(app: &mut App, text: String) {
         && let Some(modal) = &mut app.vpn
     {
         modal.import_append(&text);
+    }
+    if app.focused_block == FocusedBlock::Ethernet
+        && let Some(wired) = &mut app.wired
+        && let Some(editor) = &mut wired.editor
+    {
+        editor.paste(&text);
     }
 }
 
@@ -290,6 +323,136 @@ async fn handle_vpn_keys(
     Ok(())
 }
 
+/// Handles the wired view: list navigation, connection toggling, profile
+/// creation/editing/deletion, and the editor/confirmation overlays. All keys
+/// are captured here so `q` typed into a field never quits the app.
+async fn handle_ethernet_keys(
+    app: &mut App,
+    key_event: KeyEvent,
+    sender: &UnboundedSender<Event>,
+    config: &Config,
+) -> Result<()> {
+    let client = app.client.clone();
+    let Some(wired) = &mut app.wired else {
+        return Ok(());
+    };
+
+    // The editor captures every key until saved or cancelled.
+    if let Some(editor) = &mut wired.editor {
+        match editor.handle_key(key_event) {
+            EditorKeyResult::Typing => {}
+            EditorKeyResult::Cancel => wired.cancel_editor(),
+            EditorKeyResult::Save => match wired.save_editor(&client).await {
+                Ok((id, edited, activation_error)) => {
+                    Notification::send(
+                        format!(
+                            "{} connection {id}",
+                            if edited { "Updated" } else { "Created" }
+                        ),
+                        notification::NotificationLevel::Info,
+                        sender,
+                    )?;
+                    if let Some(e) = activation_error {
+                        Notification::send(
+                            format!("Saved, but could not connect: {e}"),
+                            notification::NotificationLevel::Warning,
+                            sender,
+                        )?;
+                    }
+                    sender.send(Event::Tick)?;
+                }
+                Err(e) => Notification::send(
+                    format!("Could not save connection: {e}"),
+                    notification::NotificationLevel::Error,
+                    sender,
+                )?,
+            },
+        }
+        return Ok(());
+    }
+
+    // A pending delete confirmation captures y/n/Esc.
+    if wired.prompt.is_some() {
+        match key_event.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                match wired.delete_confirmed(&client).await {
+                    Ok(Some(id)) => Notification::send(
+                        format!("Deleted connection {id}"),
+                        notification::NotificationLevel::Info,
+                        sender,
+                    )?,
+                    Ok(None) => {}
+                    Err(e) => Notification::send(
+                        format!("Delete failed: {e}"),
+                        notification::NotificationLevel::Error,
+                        sender,
+                    )?,
+                }
+                sender.send(Event::Tick)?;
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => wired.cancel_prompt(),
+            _ => {}
+        }
+        return Ok(());
+    }
+
+    match key_event.code {
+        KeyCode::Char('q') => app.quit(),
+        KeyCode::Esc if app.config.esc_quit => app.quit(),
+        KeyCode::Char('c' | 'C') if key_event.modifiers == KeyModifiers::CONTROL => app.quit(),
+        KeyCode::Char(c) if c == config.switch && key_event.modifiers == KeyModifiers::CONTROL => {
+            app.reset.enable = true;
+        }
+        KeyCode::Char('j') | KeyCode::Down => wired.move_selection(1),
+        KeyCode::Char('k') | KeyCode::Up => wired.move_selection(-1),
+        KeyCode::Char(c) if c == config.vpn => open_vpn(app, sender).await,
+        KeyCode::Char(c) if c == config.device.doctor => start_doctor(app, sender.clone()).await,
+        KeyCode::Char(c) if c == config.ethernet.new => wired.begin_new(),
+        KeyCode::Char(c) if c == config.ethernet.edit => match wired.begin_edit(&client).await {
+            Ok(true) => {}
+            Ok(false) => Notification::send(
+                "No wired connection selected".to_string(),
+                notification::NotificationLevel::Warning,
+                sender,
+            )?,
+            Err(e) => Notification::send(
+                format!("Could not open connection: {e}"),
+                notification::NotificationLevel::Error,
+                sender,
+            )?,
+        },
+        KeyCode::Char(c) if c == config.ethernet.delete => wired.begin_delete(),
+        KeyCode::Char(c) if c == config.ethernet.autoconnect => {
+            match wired.toggle_autoconnect(&client).await {
+                Ok(Some((id, on))) => Notification::send(
+                    format!("Autoconnect {} for {id}", if on { "on" } else { "off" }),
+                    notification::NotificationLevel::Info,
+                    sender,
+                )?,
+                Ok(None) => {}
+                Err(e) => Notification::send(
+                    format!("Autoconnect change failed: {e}"),
+                    notification::NotificationLevel::Error,
+                    sender,
+                )?,
+            }
+            sender.send(Event::Tick)?;
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => match wired.toggle(&client).await {
+            Ok(message) => {
+                Notification::send(message, notification::NotificationLevel::Info, sender)?
+            }
+            Err(e) => Notification::send(
+                format!("Connection failed: {e}"),
+                notification::NotificationLevel::Error,
+                sender,
+            )?,
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
 async fn toggle_device_power(sender: UnboundedSender<Event>, device: &Device) -> Result<()> {
     if device.is_powered {
         match device.power_off().await {
@@ -372,13 +535,9 @@ pub async fn handle_key_events(
                 app.quit();
             }
 
-            KeyCode::Char('j') | KeyCode::Down if app.reset.selected_mode == Mode::Station => {
-                app.reset.selected_mode = Mode::Ap;
-            }
+            KeyCode::Char('j') | KeyCode::Down => app.reset.cycle(1),
 
-            KeyCode::Char('k') | KeyCode::Up if app.reset.selected_mode == Mode::Ap => {
-                app.reset.selected_mode = Mode::Station;
-            }
+            KeyCode::Char('k') | KeyCode::Up => app.reset.cycle(-1),
 
             KeyCode::Enter => {
                 sender.send(Event::Reset(app.reset.selected_mode))?;
@@ -395,7 +554,7 @@ pub async fn handle_key_events(
         if key_event.code == KeyCode::Esc {
             app.doctor_run_id = app.doctor_run_id.wrapping_add(1);
             app.doctor = None;
-            app.focused_block = FocusedBlock::Device;
+            app.focused_block = app.default_focus();
         }
         return Ok(());
     }
@@ -403,6 +562,13 @@ pub async fn handle_key_events(
     // VPN modal captures all keys while open.
     if app.focused_block == FocusedBlock::Vpn {
         handle_vpn_keys(app, key_event, &sender).await?;
+        return Ok(());
+    }
+
+    // The wired view is a self-contained mode: it has its own list, editor and
+    // confirmation overlays, and must be dispatched before the WiFi branches.
+    if app.focused_block == FocusedBlock::Ethernet {
+        handle_ethernet_keys(app, key_event, &sender, &config).await?;
         return Ok(());
     }
 
@@ -1238,6 +1404,10 @@ pub async fn handle_key_events(
                 sender.send(Event::Reset(Mode::Ap))?;
             }
         }
+
+        // Ethernet keys are dispatched above; the placeholders have no WiFi
+        // device to drive, so nothing to do here.
+        Mode::Ethernet => {}
     }
 
     Ok(())

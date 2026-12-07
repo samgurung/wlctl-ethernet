@@ -95,7 +95,8 @@ async fn main() -> Result<()> {
         let want_paste = app
             .vpn
             .as_ref()
-            .is_some_and(|m| m.import_buffer().is_some());
+            .is_some_and(|m| m.import_buffer().is_some())
+            || app.wired.as_ref().and_then(|w| w.editor.as_ref()).is_some();
         if want_paste != bracketed_paste {
             let _ = tui.set_bracketed_paste(want_paste);
             bracketed_paste = want_paste;

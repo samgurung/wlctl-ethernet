@@ -28,11 +28,233 @@ pub struct WgConfig {
 /// Summary of an active wired (802-3-ethernet) connection. Tracked
 /// independently of the WiFi device so link status stays visible even when the
 /// WiFi radio is powered off.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EthernetInfo {
     pub id: String,
     pub interface: Option<String>,
     pub ipv4: Option<String>,
+    /// D-Bus path of the device carrying the link, when known. Used to target
+    /// diagnostics at the wired interface instead of a WiFi device.
+    pub device_path: Option<String>,
+    pub gateway: Option<String>,
+    pub dns: Vec<String>,
+}
+
+/// NetworkManager IPv4/IPv6 configuration method. The wire format used by
+/// NetworkManager is returned by [`IpMethod::as_nm`]; the enum deliberately
+/// covers both families so a single editor can drive either section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IpMethod {
+    /// DHCP (IPv4) or SLAAC/DHCPv6 (IPv6).
+    #[default]
+    Auto,
+    /// Static addresses entered by the user.
+    Manual,
+    /// Radar 4941-style link-local addressing.
+    LinkLocal,
+    /// NAT/DHCP server for other devices on the link.
+    Shared,
+    /// No IP configuration at all.
+    Disabled,
+    /// Keep the interface down for IP purposes (IPv6 only).
+    Ignore,
+}
+
+impl IpMethod {
+    /// The value NetworkManager expects in `ipv4.method` / `ipv6.method`.
+    pub fn as_nm(self) -> &'static str {
+        match self {
+            IpMethod::Auto => "auto",
+            IpMethod::Manual => "manual",
+            IpMethod::LinkLocal => "link-local",
+            IpMethod::Shared => "shared",
+            IpMethod::Disabled => "disabled",
+            IpMethod::Ignore => "ignore",
+        }
+    }
+
+    /// Parse a method from NetworkManager settings, defaulting to automatic
+    /// when the key is missing or uses an unknown value.
+    pub fn from_nm(raw: &str, is_ipv6: bool) -> Self {
+        match raw {
+            "manual" => IpMethod::Manual,
+            "link-local" => IpMethod::LinkLocal,
+            "shared" => IpMethod::Shared,
+            "disabled" => IpMethod::Disabled,
+            "ignore" => IpMethod::Ignore,
+            // IPv6 also ships a `dhcp` method (DHCPv6 only); show it as auto.
+            "dhcp" if is_ipv6 => IpMethod::Auto,
+            _ => IpMethod::Auto,
+        }
+    }
+
+    /// Methods offered by the editor for a given address family.
+    pub fn choices(is_ipv6: bool) -> &'static [IpMethod] {
+        if is_ipv6 {
+            &[
+                IpMethod::Auto,
+                IpMethod::Manual,
+                IpMethod::LinkLocal,
+                IpMethod::Shared,
+                IpMethod::Disabled,
+                IpMethod::Ignore,
+            ]
+        } else {
+            &[
+                IpMethod::Auto,
+                IpMethod::Manual,
+                IpMethod::LinkLocal,
+                IpMethod::Shared,
+                IpMethod::Disabled,
+            ]
+        }
+    }
+
+    pub fn next(self, is_ipv6: bool) -> Self {
+        let choices = Self::choices(is_ipv6);
+        let idx = choices.iter().position(|m| *m == self).unwrap_or(0);
+        choices[(idx + 1) % choices.len()]
+    }
+
+    pub fn prev(self, is_ipv6: bool) -> Self {
+        let choices = Self::choices(is_ipv6);
+        let idx = choices.iter().position(|m| *m == self).unwrap_or(0);
+        choices[(idx + choices.len() - 1) % choices.len()]
+    }
+
+    /// Whether the user-entered address fields are meaningful for this method.
+    pub fn uses_manual_settings(self) -> bool {
+        self == IpMethod::Manual
+    }
+}
+
+impl fmt::Display for IpMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IpMethod::Auto => write!(f, "Automatic"),
+            IpMethod::Manual => write!(f, "Manual"),
+            IpMethod::LinkLocal => write!(f, "Link local"),
+            IpMethod::Shared => write!(f, "Shared"),
+            IpMethod::Disabled => write!(f, "Disabled"),
+            IpMethod::Ignore => write!(f, "Ignored"),
+        }
+    }
+}
+
+/// A static route as entered in the connection editor. `destination` and
+/// `next_hop` are validated when the settings are applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IpRoute {
+    /// Destination network in CIDR notation, e.g. `10.0.0.0/24`.
+    pub destination: String,
+    /// Next hop (gateway) address; empty for an on-link route.
+    pub next_hop: String,
+    pub metric: Option<u32>,
+}
+
+impl fmt::Display for IpRoute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.destination)?;
+        if !self.next_hop.is_empty() {
+            write!(f, " via {}", self.next_hop)?;
+        }
+        if let Some(metric) = self.metric {
+            write!(f, " metric {metric}")?;
+        }
+        Ok(())
+    }
+}
+
+/// User-editable IP configuration for one address family. Values are kept as
+/// strings so the editor can display partially-typed input; parsing happens at
+/// apply time with actionable error messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IpConfig {
+    pub method: IpMethod,
+    /// Comma-separated-style list held as individual `address/prefix` entries.
+    pub addresses: Vec<String>,
+    pub gateway: String,
+    pub dns: Vec<String>,
+    pub search_domains: Vec<String>,
+    pub routes: Vec<IpRoute>,
+    pub route_metric: Option<u32>,
+    pub dhcp_client_id: String,
+    pub dhcp_hostname: String,
+    pub dhcp_send_hostname: Option<bool>,
+}
+
+impl IpConfig {
+    /// A one-line summary for the connection list, e.g. `DHCP` or
+    /// `192.168.1.20/24 · gw 192.168.1.1`.
+    pub fn summary(&self, ipv6: bool) -> String {
+        if self.method == IpMethod::Manual {
+            let addr = self
+                .addresses
+                .first()
+                .map(String::as_str)
+                .unwrap_or("no address");
+            if self.gateway.is_empty() {
+                addr.to_string()
+            } else {
+                format!("{addr} · gw {}", self.gateway)
+            }
+        } else if self.method == IpMethod::Auto && !ipv6 {
+            "DHCP".to_string()
+        } else {
+            self.method.to_string()
+        }
+    }
+
+    /// Flattens the CIDR list into the comma-separated form used in the editor.
+    pub fn addresses_text(&self) -> String {
+        self.addresses.join(", ")
+    }
+
+    pub fn dns_text(&self) -> String {
+        self.dns.join(", ")
+    }
+
+    pub fn search_text(&self) -> String {
+        self.search_domains.join(", ")
+    }
+
+    /// Routes are edited as `destination/prefix, next-hop, metric` rows.
+    pub fn routes_text(&self) -> String {
+        self.routes
+            .iter()
+            .map(|r| {
+                let metric = r.metric.map(|m| m.to_string()).unwrap_or_default();
+                format!("{}, {}, {}", r.destination, r.next_hop, metric)
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+/// Complete, editable NetworkManager wired profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WiredSettings {
+    /// `connection.id` — the profile name shown in the UI and by nmcli.
+    pub id: String,
+    /// `connection.interface-name`; empty means "any Ethernet device".
+    pub interface: String,
+    pub autoconnect: bool,
+    /// `802-3-ethernet.cloned-mac-address`, including `random` / `stable`.
+    pub cloned_mac: String,
+    pub mtu: Option<u32>,
+    pub ipv4: IpConfig,
+    pub ipv6: IpConfig,
+}
+
+/// Saved wired profile as listed in the connection panel.
+#[derive(Debug, Clone)]
+pub struct WiredConnectionInfo {
+    pub path: String,
+    pub id: String,
+    pub uuid: String,
+    pub autoconnect: bool,
+    pub timestamp: u64,
+    pub settings: WiredSettings,
 }
 
 /// Kind of physical link, derived from a NetworkManager connection type. Used
@@ -135,17 +357,28 @@ impl fmt::Display for Connectivity {
     }
 }
 
-/// WiFi operation mode (replaces iwdrs::modes::Mode)
+/// Operation mode. `Ethernet` is the default of this fork and works on machines
+/// with no WiFi hardware at all; Station/AP remain available for machines that
+/// do have a WiFi adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     #[default]
+    Ethernet,
     Station,
     Ap,
+}
+
+impl Mode {
+    /// Whether this mode requires a WiFi adapter to be present.
+    pub fn requires_wifi(self) -> bool {
+        matches!(self, Mode::Station | Mode::Ap)
+    }
 }
 
 impl fmt::Display for Mode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Mode::Ethernet => write!(f, "ethernet"),
             Mode::Station => write!(f, "station"),
             Mode::Ap => write!(f, "ap"),
         }
@@ -157,6 +390,7 @@ impl TryFrom<&str> for Mode {
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value.to_lowercase().as_str() {
+            "ethernet" | "wired" => Ok(Mode::Ethernet),
             "station" => Ok(Mode::Station),
             "ap" => Ok(Mode::Ap),
             _ => Err(anyhow::anyhow!("Invalid mode: {}", value)),
@@ -566,17 +800,42 @@ mod tests {
 
     #[test]
     fn test_mode_from_str() {
+        assert_eq!(Mode::try_from("ethernet").unwrap(), Mode::Ethernet);
+        assert_eq!(Mode::try_from("wired").unwrap(), Mode::Ethernet);
         assert_eq!(Mode::try_from("station").unwrap(), Mode::Station);
         assert_eq!(Mode::try_from("Station").unwrap(), Mode::Station);
         assert_eq!(Mode::try_from("ap").unwrap(), Mode::Ap);
         assert_eq!(Mode::try_from("AP").unwrap(), Mode::Ap);
         assert!(Mode::try_from("invalid").is_err());
+        assert_eq!(Mode::default(), Mode::Ethernet);
+        assert!(!Mode::Ethernet.requires_wifi());
+        assert!(Mode::Station.requires_wifi());
     }
 
     #[test]
     fn test_mode_display() {
+        assert_eq!(Mode::Ethernet.to_string(), "ethernet");
         assert_eq!(Mode::Station.to_string(), "station");
         assert_eq!(Mode::Ap.to_string(), "ap");
+    }
+
+    #[test]
+    fn ip_methods_map_to_network_manager_strings_and_cycle() {
+        for method in [
+            IpMethod::Auto,
+            IpMethod::Manual,
+            IpMethod::LinkLocal,
+            IpMethod::Shared,
+            IpMethod::Disabled,
+        ] {
+            assert_eq!(IpMethod::from_nm(method.as_nm(), false), method);
+        }
+        assert_eq!(IpMethod::from_nm("ignore", true), IpMethod::Ignore);
+        assert_eq!(IpMethod::from_nm("dhcp", true), IpMethod::Auto);
+        assert_eq!(IpMethod::Auto.next(false), IpMethod::Manual);
+        assert_eq!(IpMethod::Auto.prev(false), IpMethod::Disabled);
+        assert_eq!(IpMethod::Auto.prev(true), IpMethod::Ignore);
+        assert!(!IpMethod::choices(false).contains(&IpMethod::Ignore));
     }
 
     #[test]

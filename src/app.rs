@@ -7,9 +7,18 @@ use zbus::zvariant::OwnedObjectPath;
 use crate::nm::{EthernetInfo, Mode, NMClient, NmSnapshot, PrimaryLink};
 
 use crate::{
-    adapter::Adapter, agent::AuthAgent, config::Config, device::Device, doctor::DoctorModal,
-    event::Event, mode::station::auth::Auth, mode::station::network::Network,
-    notification::Notification, reset::Reset, vpn::VpnModal,
+    adapter::Adapter,
+    agent::AuthAgent,
+    config::Config,
+    device::Device,
+    doctor::DoctorModal,
+    event::Event,
+    mode::ethernet::WiredModal,
+    mode::station::auth::Auth,
+    mode::station::network::Network,
+    notification::{Notification, NotificationLevel},
+    reset::Reset,
+    vpn::VpnModal,
 };
 
 /// Marker glyph rendered in the Active column for the currently active adapter.
@@ -34,6 +43,8 @@ pub enum FocusedBlock {
     HiddenSsidInput,
     Doctor,
     Vpn,
+    /// Wired connection list / editor (captures all keys while open).
+    Ethernet,
 }
 
 /// A lightweight handle to a WiFi adapter known to NetworkManager.
@@ -169,13 +180,16 @@ pub struct App {
     /// Link NetworkManager is using as the default route, refreshed each tick.
     /// Flags which of WiFi/Ethernet is the live internet path.
     pub primary_link: Option<PrimaryLink>,
+    /// Wired connection manager. Populated in [`Mode::Ethernet`] (the default),
+    /// including on machines with no WiFi adapter at all.
+    pub wired: Option<WiredModal>,
 }
 
 impl App {
     pub async fn new(
         sender: UnboundedSender<Event>,
         config: Arc<Config>,
-        mode: Mode,
+        mut mode: Mode,
     ) -> Result<Self> {
         let client = {
             match NMClient::new().await {
@@ -194,34 +208,70 @@ Error: {}",
         // the station is built already knowing both.
         let snapshot = NmSnapshot::fetch(&client).await?;
         let adapters = AdapterSummary::all(&snapshot);
-        if adapters.is_empty() {
-            return Err(anyhow!("No WiFi device found"));
-        }
         let ethernet = client.active_ethernet(&snapshot).await.unwrap_or(None);
 
-        let active_index = 0;
-        let mut device = Device::new(
-            client.clone(),
-            adapters[active_index].path.clone(),
-            ethernet.is_some(),
-        )
-        .await?;
+        // This fork is ethernet-centric: a machine with no WiFi adapter must
+        // still start normally. A caller that explicitly asked for a WiFi mode
+        // on such a machine is quietly moved to the wired view.
+        if mode.requires_wifi() && adapters.is_empty() {
+            mode = Mode::Ethernet;
+            let _ = Notification::send(
+                "No WiFi device found — using Ethernet mode".to_string(),
+                NotificationLevel::Warning,
+                &sender,
+            );
+        }
 
-        let adapter =
-            match Adapter::new(client.clone(), device.device_path.clone(), config.clone()).await {
+        let active_index = 0;
+        // The wired view never drives a WiFi device, so don't open one (or
+        // depend on its properties) when that is the selected mode.
+        let (mut device, adapter) = if mode == Mode::Ethernet {
+            (
+                Device::empty(client.clone()),
+                Adapter::empty(config.clone()),
+            )
+        } else if let Some(first) = adapters.first() {
+            let device =
+                Device::new(client.clone(), first.path.clone(), ethernet.is_some()).await?;
+            let adapter = match Adapter::new(
+                client.clone(),
+                device.device_path.clone(),
+                config.clone(),
+            )
+            .await
+            {
                 Ok(v) => v,
                 Err(e) => {
                     return Err(anyhow!("Can not access the NetworkManager service: {}", e));
                 }
             };
+            (device, adapter)
+        } else {
+            // Placeholders keep the WiFi rendering paths type-safe. Nothing in
+            // Ethernet mode reads the adapter list or the WiFi device.
+            (
+                Device::empty(client.clone()),
+                Adapter::empty(config.clone()),
+            )
+        };
 
         device.set_mode(mode, ethernet.is_some()).await?;
 
+        let wired = if mode == Mode::Ethernet {
+            Some(WiredModal::load(&client, &snapshot, ethernet.clone()).await?)
+        } else {
+            None
+        };
+
         let agent = AuthAgent::new(sender);
 
-        let focused_block = Self::default_focus_for(&device);
+        let focused_block = if mode == Mode::Ethernet {
+            FocusedBlock::Ethernet
+        } else {
+            Self::default_focus_for(&device)
+        };
 
-        let reset = Reset::new(mode);
+        let reset = Reset::new(mode, !adapters.is_empty());
 
         Ok(Self {
             running: true,
@@ -245,12 +295,17 @@ Error: {}",
             active_vpns: Vec::new(),
             ethernet,
             primary_link: None,
+            wired,
         })
     }
 
     /// Focus the app should return to when a modal/overlay closes.
     pub fn default_focus(&self) -> FocusedBlock {
-        Self::default_focus_for(&self.device)
+        if self.device.mode == Mode::Ethernet {
+            FocusedBlock::Ethernet
+        } else {
+            Self::default_focus_for(&self.device)
+        }
     }
 
     pub fn adapter_count(&self) -> usize {
@@ -294,6 +349,7 @@ Error: {}",
             match device.mode {
                 Mode::Station => FocusedBlock::KnownNetworks,
                 Mode::Ap => FocusedBlock::AccessPoint,
+                Mode::Ethernet => FocusedBlock::Ethernet,
             }
         } else {
             FocusedBlock::Device
@@ -328,6 +384,12 @@ Error: {}",
     }
 
     pub async fn reset(mode: Mode) -> Result<()> {
+        // Switching to the wired view has no WiFi state to tear down; App::new
+        // builds it from a fresh snapshot.
+        if mode == Mode::Ethernet {
+            return Ok(());
+        }
+
         let client = {
             match NMClient::new().await {
                 Ok(client) => Arc::new(client),
@@ -381,6 +443,23 @@ Error: {}",
             .await
             .unwrap_or_else(|_| self.ethernet.clone());
 
+        // The wired view is the primary mode of this fork. It needs no WiFi
+        // device, so it takes a separate refresh path that never touches the
+        // adapter list or the WiFi station.
+        if self.device.mode == Mode::Ethernet {
+            let client = self.client.clone();
+            if let Some(wired) = &mut self.wired {
+                wired.refresh(&client, &snapshot, ethernet.clone()).await?;
+            }
+            if let Some(vpn) = &mut self.vpn {
+                vpn.refresh(&client).await?;
+            }
+            self.active_vpns = client.active_vpn_names(&snapshot);
+            self.set_ethernet(ethernet);
+            self.primary_link = client.primary_link(&snapshot);
+            return Ok(());
+        }
+
         // Refresh the adapter list; if the active path disappeared, fall back to
         // the first remaining device. `adapters` is only committed after any
         // fallible activation so `self` stays consistent on error.
@@ -407,7 +486,25 @@ Error: {}",
                 }
                 None => {
                     if current.is_empty() {
-                        return Err(anyhow!("No WiFi device found"));
+                        // The last WiFi adapter was removed (or the radio was
+                        // unbound). Fall back to the wired view rather than
+                        // killing the app.
+                        let client = self.client.clone();
+                        self.device = Device::empty(client.clone());
+                        self.adapter = Adapter::empty(self.config.clone());
+                        self.device
+                            .set_mode(Mode::Ethernet, ethernet.is_some())
+                            .await?;
+                        self.wired =
+                            Some(WiredModal::load(&client, &snapshot, ethernet.clone()).await?);
+                        self.adapters = current;
+                        self.active_index = 0;
+                        self.adapter_selection_index = 0;
+                        self.focused_block = FocusedBlock::Ethernet;
+                        self.set_ethernet(ethernet);
+                        self.active_vpns = client.active_vpn_names(&snapshot);
+                        self.primary_link = client.primary_link(&snapshot);
+                        return Ok(());
                     }
                     let previous_mode = self.device.mode;
                     let fallback = current[0].path.clone();

@@ -31,6 +31,21 @@ pub struct Device {
 }
 
 impl Device {
+    /// Placeholder used by the wired view, which has no WiFi device to drive.
+    /// Keeps callers type-safe; no rendering or radio action reads it in that mode.
+    pub fn empty(client: Arc<NMClient>) -> Self {
+        Self {
+            client,
+            device_path: String::new(),
+            name: String::new(),
+            address: String::new(),
+            mode: Mode::Ethernet,
+            is_powered: false,
+            station: None,
+            ap: None,
+        }
+    }
+
     pub async fn new(
         client: Arc<NMClient>,
         device_path: OwnedObjectPath,
@@ -69,6 +84,7 @@ impl Device {
                         (None, None)
                     }
                 }
+                Mode::Ethernet => (None, None),
             }
         } else {
             (None, None)
@@ -114,6 +130,10 @@ impl Device {
                         .await
                         .ok();
                 }
+            }
+            Mode::Ethernet => {
+                self.station = None;
+                self.ap = None;
             }
         }
 
@@ -161,6 +181,7 @@ impl Device {
                             .ok();
                     }
                 }
+                Mode::Ethernet => {}
             }
         }
         Ok(())
@@ -336,6 +357,7 @@ mod tests {
             id: "Wired connection 1".to_string(),
             interface: interface.map(str::to_string),
             ipv4: ipv4.map(str::to_string),
+            ..EthernetInfo::default()
         }
     }
 

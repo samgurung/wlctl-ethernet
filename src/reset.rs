@@ -3,24 +3,39 @@ use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout},
     style::{Color, Style, Stylize},
-    text::Text,
+    text::{Line, Text},
     widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph},
 };
 
+/// Mode-switch popup. Ethernet is always available; WiFi modes are shown with
+/// a note when the machine has no wireless adapter.
 #[derive(Debug)]
 pub struct Reset {
     pub enable: bool,
     pub selected_mode: Mode,
     pub current_mode: Mode,
+    pub has_wifi: bool,
 }
 
 impl Reset {
-    pub fn new(current_mode: Mode) -> Self {
+    pub fn new(current_mode: Mode, has_wifi: bool) -> Self {
         Self {
             enable: false,
-            selected_mode: Mode::Station,
+            selected_mode: current_mode,
             current_mode,
+            has_wifi,
         }
+    }
+
+    /// Wraps through the three modes, j/k style.
+    pub fn cycle(&mut self, delta: isize) {
+        const MODES: [Mode; 3] = [Mode::Ethernet, Mode::Station, Mode::Ap];
+        let index = MODES
+            .iter()
+            .position(|m| *m == self.selected_mode)
+            .unwrap_or(0);
+        self.selected_mode =
+            MODES[(index as isize + delta).rem_euclid(MODES.len() as isize) as usize];
     }
 
     pub fn render(&self, frame: &mut Frame) {
@@ -28,7 +43,7 @@ impl Reset {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Fill(1),
-                Constraint::Length(10),
+                Constraint::Length(12),
                 Constraint::Fill(1),
             ])
             .flex(ratatui::layout::Flex::SpaceBetween)
@@ -38,118 +53,91 @@ impl Reset {
             .direction(Direction::Horizontal)
             .constraints([
                 Constraint::Fill(1),
-                Constraint::Length(50),
+                Constraint::Length(52),
                 Constraint::Fill(1),
             ])
             .flex(ratatui::layout::Flex::SpaceBetween)
             .split(popup_layout[1])[1];
 
-        let chunks = Layout::default()
+        let inner = Block::default().padding(Padding::uniform(1)).inner(area);
+        let rows = Layout::default()
             .direction(Direction::Vertical)
-            .constraints(
-                [
-                    Constraint::Length(1),
-                    Constraint::Length(3),
-                    Constraint::Length(1),
-                    Constraint::Length(1),
-                    Constraint::Length(1),
-                    Constraint::Length(1),
-                    Constraint::Length(1),
-                ]
-                .as_ref(),
-            )
-            .split(area);
-
-        let (message_area, station_choice_area, ap_choice_area, help_area) =
-            (chunks[1], chunks[2], chunks[3], chunks[6]);
-
-        let station_choice_area = Layout::default()
-            .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Length(2),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
                 Constraint::Fill(1),
-                Constraint::Length(2),
+                Constraint::Length(1),
             ])
-            .split(station_choice_area)[1];
-
-        let ap_choice_area = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Fill(1),
-                Constraint::Length(2),
-            ])
-            .split(ap_choice_area)[1];
-
-        let message_area = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints(
-                [
-                    Constraint::Length(2),
-                    Constraint::Fill(1),
-                    Constraint::Length(2),
-                ]
-                .as_ref(),
-            )
-            .split(message_area)[1];
-
-        let (ap_text, station_text) = match self.selected_mode {
-            Mode::Ap => match self.current_mode {
-                Mode::Ap => (
-                    Text::from("  Access Point (current)"),
-                    Text::from("   Station"),
-                ),
-                Mode::Station => (
-                    Text::from("  Access Point"),
-                    Text::from("   Station (current)"),
-                ),
-            },
-            Mode::Station => match self.current_mode {
-                Mode::Ap => (
-                    Text::from("   Access Point (current)"),
-                    Text::from("  Station"),
-                ),
-                Mode::Station => (
-                    Text::from("   Access Point"),
-                    Text::from("  Station (current)"),
-                ),
-            },
-        };
-
-        let message = Paragraph::new("Select the desired mode:")
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(Color::White))
-            .block(Block::new().padding(Padding::uniform(1)));
-
-        let station_choice = Paragraph::new(station_text)
-            .style(Style::default().fg(Color::White))
-            .block(Block::new().padding(Padding::horizontal(10)));
-
-        let ap_choice = Paragraph::new(ap_text)
-            .style(Style::default().fg(Color::White))
-            .block(Block::new().padding(Padding::horizontal(10)));
-
-        let help = Paragraph::new(
-            Text::from(" Scroll down: j | Scroll up: k | Enter: Confirm ")
-                .style(Style::default().blue()),
-        )
-        .alignment(Alignment::Center)
-        .style(Style::default())
-        .block(Block::new().padding(Padding::horizontal(1)));
+            .split(inner);
 
         frame.render_widget(Clear, area);
-
         frame.render_widget(
             Block::new()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .style(Style::default().green())
+                .style(Style::default().fg(Color::Green))
                 .border_style(Style::default().fg(Color::Green)),
             area,
         );
-        frame.render_widget(message, message_area);
-        frame.render_widget(ap_choice, ap_choice_area);
-        frame.render_widget(station_choice, station_choice_area);
-        frame.render_widget(help, help_area);
+
+        frame.render_widget(
+            Paragraph::new("Select the desired mode:").alignment(Alignment::Center),
+            rows[0],
+        );
+        for (mode, row) in [
+            (Mode::Ethernet, rows[1]),
+            (Mode::Station, rows[2]),
+            (Mode::Ap, rows[3]),
+        ] {
+            let selected = self.selected_mode == mode;
+            let current = self.current_mode == mode;
+            let marker = if selected { "󰡔" } else { " " };
+            let mut label = format!("{marker} {}", title(mode));
+            if current {
+                label.push_str(" (current)");
+            }
+            if mode.requires_wifi() && !self.has_wifi {
+                label.push_str(" — no WiFi device");
+            }
+            let style = if selected {
+                Style::default().fg(Color::Green).bold()
+            } else {
+                Style::default().fg(Color::White)
+            };
+            frame.render_widget(Paragraph::new(Text::from(label)).style(style), row);
+        }
+
+        frame.render_widget(
+            Paragraph::new(Line::from(" j/k: Move · Enter: Confirm · Esc: Cancel ").blue())
+                .alignment(Alignment::Center),
+            rows[5],
+        );
+    }
+}
+
+fn title(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Ethernet => "Ethernet",
+        Mode::Station => "Station (WiFi)",
+        Mode::Ap => "Access Point",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_switcher_starts_on_current_mode_and_wraps() {
+        let mut reset = Reset::new(Mode::Ethernet, true);
+        assert_eq!(reset.selected_mode, Mode::Ethernet);
+        reset.cycle(-1);
+        assert_eq!(reset.selected_mode, Mode::Ap);
+        reset.cycle(1);
+        assert_eq!(reset.selected_mode, Mode::Ethernet);
+        reset.cycle(1);
+        assert_eq!(reset.selected_mode, Mode::Station);
     }
 }

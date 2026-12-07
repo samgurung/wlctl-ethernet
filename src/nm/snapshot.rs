@@ -25,8 +25,9 @@ pub(crate) mod interface {
     pub const SETTINGS_CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 }
 
-/// `NM_DEVICE_TYPE_WIFI`.
+/// `NM_DEVICE_TYPE_WIFI` and `NM_DEVICE_TYPE_ETHERNET`.
 const WIFI_DEVICE_TYPE: u32 = 2;
+const ETHERNET_DEVICE_TYPE: u32 = 1;
 
 /// Object path -> interface name -> property name -> value, as returned by a
 /// single `GetManagedObjects` call.
@@ -131,9 +132,8 @@ impl NmSnapshot {
         prop(manager, "WirelessEnabled")
     }
 
-    /// WiFi devices, in the order NetworkManager lists them so the adapter
-    /// table keeps a stable row order between refreshes.
-    pub fn wifi_devices(&self) -> Vec<OwnedObjectPath> {
+    /// Devices of one NetworkManager `DeviceType`, in the Manager's own order.
+    fn devices_of_type(&self, kind: u32) -> Vec<OwnedObjectPath> {
         let Some(manager) = self.interface_props(super::NM_PATH, interface::NETWORK_MANAGER) else {
             return Vec::new();
         };
@@ -144,9 +144,21 @@ impl NmSnapshot {
             .filter(|path| {
                 self.device_props(path)
                     .and_then(|props| prop::<u32>(props, "DeviceType"))
-                    == Some(WIFI_DEVICE_TYPE)
+                    == Some(kind)
             })
             .collect()
+    }
+
+    /// WiFi devices, in the order NetworkManager lists them so the adapter
+    /// table keeps a stable row order between refreshes.
+    pub fn wifi_devices(&self) -> Vec<OwnedObjectPath> {
+        self.devices_of_type(WIFI_DEVICE_TYPE)
+    }
+
+    /// Wired Ethernet devices in NetworkManager's order. On a desktop with no
+    /// WiFi hardware this is the only device list that has anything in it.
+    pub fn ethernet_devices(&self) -> Vec<OwnedObjectPath> {
+        self.devices_of_type(ETHERNET_DEVICE_TYPE)
     }
 
     /// A device's kernel interface name, e.g. `wlan0`.
@@ -511,6 +523,36 @@ mod tests {
             .collect();
 
         assert_eq!(paths, vec!["/dev/3", "/dev/1"]);
+    }
+
+    #[test]
+    fn ethernet_devices_only_include_wired_interfaces() {
+        let device = |kind: u32| HashMap::from([("DeviceType".to_string(), value(kind))]);
+        let snapshot = snapshot_of(vec![
+            (
+                "/org/freedesktop/NetworkManager",
+                interface::NETWORK_MANAGER,
+                HashMap::from([(
+                    "Devices".to_string(),
+                    value(vec![
+                        object_path("/dev/wlan"),
+                        object_path("/dev/eth0"),
+                        object_path("/dev/eth1"),
+                    ]),
+                )]),
+            ),
+            ("/dev/wlan", interface::DEVICE, device(WIFI_DEVICE_TYPE)),
+            ("/dev/eth0", interface::DEVICE, device(ETHERNET_DEVICE_TYPE)),
+            ("/dev/eth1", interface::DEVICE, device(ETHERNET_DEVICE_TYPE)),
+        ]);
+
+        let paths: Vec<String> = snapshot
+            .ethernet_devices()
+            .iter()
+            .map(|p| p.as_str().to_string())
+            .collect();
+
+        assert_eq!(paths, vec!["/dev/eth0", "/dev/eth1"]);
     }
 
     #[test]

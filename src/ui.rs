@@ -21,7 +21,11 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             selection_index: app.adapter_selection_index,
         };
 
-        if !app.device.is_powered {
+        if app.device.mode == Mode::Ethernet {
+            if let Some(wired) = &mut app.wired {
+                crate::mode::ethernet::render_modal(frame, wired, &app.config);
+            }
+        } else if !app.device.is_powered {
             app.device.render(
                 frame,
                 app.focused_block,
@@ -50,6 +54,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                         ap.render(frame, app.focused_block, &device, app.config.clone(), &view);
                     }
                 }
+                Mode::Ethernet => unreachable!("handled above"),
             }
         };
 

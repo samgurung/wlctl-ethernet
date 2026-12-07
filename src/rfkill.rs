@@ -1,8 +1,15 @@
 use anyhow::Result;
 use std::fs;
+use std::io;
 
 pub fn check() -> Result<()> {
-    let entries = fs::read_dir("/sys/class/rfkill/")?;
+    // Desktops without WiFi often have no rfkill class at all. That is a
+    // perfectly healthy state for an ethernet-centric build.
+    let entries = match fs::read_dir("/sys/class/rfkill/") {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
 
     for entry in entries {
         let entry = entry?;

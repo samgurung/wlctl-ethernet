@@ -13,6 +13,10 @@ impl DiagnosticCheck for AssociationCheck {
     }
 
     async fn run(&self, ctx: &DoctorContext) -> Outcome {
+        if !ctx.is_wireless {
+            return Outcome::skip("wired link has no access point");
+        }
+
         let ap_path = match ctx.nm.get_active_access_point(&ctx.device_path).await {
             Ok(Some(p)) => p,
             Ok(None) => {

@@ -76,17 +76,19 @@ pub async fn check_now(
     nm: Arc<NMClient>,
     device_path: String,
     interface: String,
+    is_wireless: bool,
 ) -> Vec<CheckEntry> {
     let ctx = DoctorContext {
         nm,
         device_path,
         interface,
+        is_wireless,
     };
     Doctor::default().run(&ctx).await
 }
 
-/// Entry point invoked by the CLI. Builds a context for the first WiFi device
-/// and prints a formatted report to stdout.
+/// Entry point invoked by the CLI. Prefers the first WiFi device, but falls
+/// back to Ethernet so `wlctl doctor` works on desktops with no wireless card.
 pub async fn run() -> Result<()> {
     let nm = Arc::new(
         NMClient::new()
@@ -94,17 +96,26 @@ pub async fn run() -> Result<()> {
             .context("Could not reach NetworkManager over D-Bus")?,
     );
 
-    let device_path = nm.get_wifi_device().await.context("No WiFi device found")?;
+    let (device_path, is_wireless) = match nm.get_wifi_device().await {
+        Ok(path) => (path, true),
+        Err(_) => (
+            nm.get_ethernet_device()
+                .await
+                .context("No WiFi or Ethernet device found")?,
+            false,
+        ),
+    };
     let device_path_str = device_path.as_str().to_string();
     let interface = nm
         .get_device_interface(&device_path_str)
         .await
-        .context("Could not read interface name for WiFi device")?;
+        .context("Could not read interface name for network device")?;
 
     let ctx = DoctorContext {
         nm,
         device_path: device_path_str,
         interface,
+        is_wireless,
     };
 
     let doctor = Doctor::default();

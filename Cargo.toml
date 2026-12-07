@@ -4,12 +4,20 @@ version = "0.1.10"
 authors = ["Aashish Thapa"]
 license = "GPL-3.0"
 edition = "2024"
-description = "TUI for managing WiFi using NetworkManager"
+description = "Ethernet-centric TUI for managing wired network connections with NetworkManager"
 readme = "Readme.md"
-homepage = "https://github.com/aashish-thapa/wlctl"
-repository = "https://github.com/aashish-thapa/wlctl"
-keywords = ["wifi", "networkmanager", "tui", "linux", "wireless"]
+homepage = "https://github.com/samgurung/wlctl-ethernet"
+repository = "https://github.com/samgurung/wlctl-ethernet"
+keywords = ["ethernet", "networkmanager", "tui", "linux", "networking"]
 categories = ["command-line-utilities"]
+
+[lib]
+name = "wlctl"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wlctl-ethernet"
+path = "src/main.rs"
 
 [dependencies]
 async-channel = "2"
