@@ -37,16 +37,16 @@ Prebuilt packages for x86_64 and aarch64 are on the
 
 ```sh
 # Debian / Ubuntu
-curl -LO https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet_0.2.0_amd64.deb
-sudo apt install ./wlctl-ethernet_0.2.0_amd64.deb
+curl -LO https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet_0.2.1_amd64.deb
+sudo apt install ./wlctl-ethernet_0.2.1_amd64.deb
 
 # Fedora / RHEL / openSUSE
-sudo dnf install https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet-0.2.0-1.x86_64.rpm
+sudo dnf install https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet-0.2.1-1.x86_64.rpm
 
 # any distribution, from the static tarball
-curl -LO https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl.tar.gz
-tar -xzf wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl.tar.gz
-sudo install -m 0755 wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl/wlctl-ethernet /usr/local/bin/
+curl -LO https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet-0.2.1-x86_64-unknown-linux-musl.tar.gz
+tar -xzf wlctl-ethernet-0.2.1-x86_64-unknown-linux-musl.tar.gz
+sudo install -m 0755 wlctl-ethernet-0.2.1-x86_64-unknown-linux-musl/wlctl-ethernet /usr/local/bin/
 ```
 
 On ARM, swap `amd64`/`x86_64` for `arm64`/`aarch64` in the file names. The
