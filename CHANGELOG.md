@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-07
 
 ### Added
 - Ethernet is now the default view and the app starts on machines with no WiFi
@@ -21,7 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Default config `mode` is `ethernet`; new `[ethernet]` section binds the
   `new`, `edit`, `delete` and `autoconnect` shortcuts
-- Binary is named `wlctl-ethernet` (the library crate keeps the `wlctl` name)
+- Binary is renamed to `wlctl-ethernet` (the library crate keeps the `wlctl`
+  name)
+
+### Fixed
+- Saving a profile from the wired editor could fail with
+  `Ipv4.address-data: IP address requires fields "address" and "prefix"`.
+  The address and route prefix length were sent with the wrong D-Bus type
+- Setting a cloned MAC address failed because the value was sent as a string
+  instead of a byte array; `random` and `stable` were rejected too
+- IPv6 static routes could not be saved for the same prefix-length reason, and
+  the destination was encoded in the legacy binary form
+- Editing a profile silently dropped its route metric, because NetworkManager
+  returns the value as a 64-bit signed integer and the reader only accepted
+  unsigned types
 
 ## [0.1.10] - 2026-08-20
 

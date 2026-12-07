@@ -32,7 +32,16 @@ the GNOME/KDE network settings GUI (and vice versa).
 
 ## Install
 
+Download a prebuilt static binary from the
+[releases page](https://github.com/samgurung/wlctl-ethernet/releases/latest),
+or build from source.
+
 ```sh
+# prebuilt binary (x86_64 or aarch64, statically linked against musl)
+curl -LO https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl.tar.gz
+tar -xzf wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl.tar.gz
+sudo install -m 0755 wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl/wlctl-ethernet /usr/local/bin/
+
 # from source
 git clone https://github.com/samgurung/wlctl-ethernet && cd wlctl-ethernet
 cargo build --release

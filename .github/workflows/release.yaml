@@ -2,18 +2,20 @@
 name: Release
 on:
   push:
-    branches:
-      - main
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
 
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
-  # Only run if this is a tag push on main
+  # Gate the release on the tag being a commit that is already on main, so a tag
+  # pushed from a stray branch cannot publish a binary that never went through CI.
   check:
-    name: Check Release Conditions
+    name: Check release conditions
     runs-on: ubuntu-latest
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
@@ -24,38 +26,49 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check if tag is on main
+      - name: Check the tag is on main
         id: check
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG="${{ github.ref_name }}"
-            # Check if tag commit is on main
-            if git branch -r --contains $(git rev-list -n 1 $TAG) | grep -q 'origin/main'; then
-              echo "should_release=true" >> $GITHUB_OUTPUT
-              echo "version=${TAG#v}" >> $GITHUB_OUTPUT
-            else
-              echo "Tag $TAG is not on main branch, skipping release"
-              echo "should_release=false" >> $GITHUB_OUTPUT
-            fi
+          TAG="${GITHUB_REF_NAME}"
+          if git merge-base --is-ancestor "$TAG" origin/main; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+            echo "Tag $TAG is on main — releasing ${TAG#v}"
           else
-            echo "Not a tag push, skipping release"
-            echo "should_release=false" >> $GITHUB_OUTPUT
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "Tag $TAG is not on main — skipping release"
           fi
 
-  build:
-    name: Build - ${{ matrix.target }}
+  # Fail early if Cargo.toml does not match the tag, which is what users will
+  # read off the release page.
+  verify-version:
+    name: Verify Cargo.toml version
     needs: check
     if: needs.check.outputs.should_release == 'true'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Compare tag against Cargo.toml
+        run: |
+          declared=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$declared" != "${{ needs.check.outputs.version }}" ]; then
+            echo "::error::Cargo.toml declares $declared but the tag is v${{ needs.check.outputs.version }}"
+            exit 1
+          fi
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [check, verify-version]
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
-            artifact: wlctl-x86_64-unknown-linux-musl
           - target: aarch64-unknown-linux-musl
-            artifact: wlctl-aarch64-unknown-linux-musl
 
     steps:
       - name: Checkout
@@ -63,28 +76,43 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
-      - uses: cargo-bins/cargo-binstall@main
-
-      - name: Install dependencies
-        run: |
-          sudo apt update
-          sudo apt install -y podman musl-tools
-          cargo binstall --no-confirm cross
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cross
 
       - name: Build
+        run: cross build --locked --release --target ${{ matrix.target }}
+
+      - name: Package
         run: |
-          CROSS_CONTAINER_ENGINE=podman cross build --target=${{ matrix.target }} --release
-          cp target/${{ matrix.target }}/release/wlctl ${{ matrix.artifact }}
+          set -euo pipefail
+          version="${{ needs.check.outputs.version }}"
+          name="wlctl-ethernet-${version}-${{ matrix.target }}"
+          bin="target/${{ matrix.target }}/release/wlctl-ethernet"
+
+          file "$bin"
+          # A static musl build must not depend on the host glibc.
+          if file "$bin" | grep -q 'dynamically linked'; then
+            echo "::error::$bin is dynamically linked; expected a static musl build"
+            exit 1
+          fi
+
+          mkdir -p "dist/$name"
+          install -m 0755 "$bin" "dist/$name/wlctl-ethernet"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          name: ${{ matrix.target }}
+          path: dist/*
 
   release:
-    name: Create Release
+    name: Create GitHub release
     needs: [check, build]
     if: needs.check.outputs.should_release == 'true'
     runs-on: ubuntu-latest
@@ -94,73 +122,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Download all artifacts
+      - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          merge-multiple: true
 
-      - name: Prepare release files
-        run: |
-          mkdir release
-          find artifacts -type f -exec mv {} release/ \;
-          cd release
-          for file in wlctl-*; do
-            sha256sum "$file" > "$file.sha256"
-          done
-
-      - name: Create Release
+      - name: Create release
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
-          files: release/*
-
-  publish:
-    name: Publish to crates.io
-    needs: [check, release]
-    if: needs.check.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Check if version exists on crates.io
-        id: check_version
-        run: |
-          VERSION="${{ needs.check.outputs.version }}"
-          if cargo search wlctl --limit 1 | grep -q "wlctl = \"$VERSION\""; then
-            echo "Version $VERSION already published"
-            echo "skip=true" >> $GITHUB_OUTPUT
-          else
-            echo "skip=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Publish
-        if: steps.check_version.outputs.skip != 'true'
-        run: cargo publish --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-  aur:
-    name: Publish to AUR
-    needs: [check, release]
-    if: needs.check.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Update PKGBUILD version
-        run: |
-          sed -i "s/pkgver=.*/pkgver=${{ needs.check.outputs.version }}/" .github/aur/PKGBUILD
-
-      - name: Publish wlctl-bin to AUR
-        uses: KSXGitHub/github-actions-deploy-aur@v4.1.3
-        with:
-          pkgname: wlctl-bin
-          pkgbuild: .github/aur/PKGBUILD
-          commit_username: Aashish Thapa
-          commit_email: ${{ secrets.AUR_EMAIL }}
-          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          commit_message: "Update to v${{ needs.check.outputs.version }}"
-          updpkgsums: true
+          files: artifacts/*

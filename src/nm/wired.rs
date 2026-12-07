@@ -315,7 +315,10 @@ fn encode_cloned_mac(raw: &str) -> Option<OwnedValue> {
 /// `stable` are themselves six bytes long and would otherwise look like an
 /// address.
 fn decode_cloned_mac(section: &HashMap<String, OwnedValue>) -> String {
-    let Some(value) = section.get("cloned-mac-address").and_then(|v| v.try_clone().ok()) else {
+    let Some(value) = section
+        .get("cloned-mac-address")
+        .and_then(|v| v.try_clone().ok())
+    else {
         return String::new();
     };
     let Ok(bytes) = Vec::<u8>::try_from(value) else {
@@ -705,7 +708,10 @@ mod tests {
         let routes = structs(ipv6, "route-data");
         assert_eq!(routes.len(), 1);
         // NM reads/writes the destination of both families as text.
-        assert_eq!(setting_str(&routes[0], "dest").as_deref(), Some("2001:db8:1::"));
+        assert_eq!(
+            setting_str(&routes[0], "dest").as_deref(),
+            Some("2001:db8:1::")
+        );
         assert_eq!(u32_value(&routes[0], "prefix"), Some(48));
     }
 
@@ -746,12 +752,20 @@ mod tests {
         let sections = profile.sections().expect("valid settings");
         let address = &structs(&sections["ipv4"], "address-data")[0];
         assert_eq!(
-            address["prefix"].try_clone().unwrap().value_signature().to_string(),
+            address["prefix"]
+                .try_clone()
+                .unwrap()
+                .value_signature()
+                .to_string(),
             "u"
         );
         let route = &structs(&sections["ipv4"], "route-data")[0];
         assert_eq!(
-            route["prefix"].try_clone().unwrap().value_signature().to_string(),
+            route["prefix"]
+                .try_clone()
+                .unwrap()
+                .value_signature()
+                .to_string(),
             "u"
         );
     }
