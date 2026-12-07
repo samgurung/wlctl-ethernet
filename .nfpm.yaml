@@ -1,0 +1,40 @@
+# nfpm configuration for the .deb and .rpm packages.
+#
+# Usage:
+#   VERSION=0.2.0 nfpm package --config .nfpm.yaml --packager deb --target dist/
+#   VERSION=0.2.0 nfpm package --config .nfpm.yaml --packager rpm --target dist/
+#
+# The binary is expected at ./wlctl-ethernet; NPFM_ARCH maps the build target
+# to the distro architecture name and VERSION is the release version.
+name: wlctl-ethernet
+arch: ${NPFM_ARCH}
+platform: linux
+version: ${VERSION}
+section: net
+priority: optional
+maintainer: Sameer Gurung <samgurung@gmail.com>
+description: |
+  Ethernet-first TUI for NetworkManager.
+
+  Manage wired connections entirely from the terminal: list, create, edit,
+  activate and delete Ethernet profiles over NetworkManager's D-Bus API. The
+  connection editor covers profile name, interface binding, cloned MAC, MTU,
+  IPv4/IPv6 method, static addresses, gateway, DNS, search domains, static
+  routes, route metric and the usual DHCP options. Works on machines with no
+  WiFi adapter; WiFi Station/AP views are available when hardware exists.
+vendor: wlctl-ethernet
+homepage: https://github.com/samgurung/wlctl-ethernet
+license: GPL-3.0-only
+
+depends:
+  - networkmanager
+
+contents:
+  - src: ./wlctl-ethernet
+    dst: /usr/bin/wlctl-ethernet
+    file_info:
+      mode: 0755
+  - src: ./Readme.md
+    dst: /usr/share/doc/wlctl-ethernet/Readme.md
+  - src: ./LICENSE
+    dst: /usr/share/doc/wlctl-ethernet/LICENSE

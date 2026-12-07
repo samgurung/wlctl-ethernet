@@ -32,16 +32,28 @@ the GNOME/KDE network settings GUI (and vice versa).
 
 ## Install
 
-Download a prebuilt static binary from the
-[releases page](https://github.com/samgurung/wlctl-ethernet/releases/latest),
-or build from source.
+Prebuilt packages for x86_64 and aarch64 are on the
+[releases page](https://github.com/samgurung/wlctl-ethernet/releases/latest).
 
 ```sh
-# prebuilt binary (x86_64 or aarch64, statically linked against musl)
+# Debian / Ubuntu
+curl -LO https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet_0.2.0_amd64.deb
+sudo apt install ./wlctl-ethernet_0.2.0_amd64.deb
+
+# Fedora / RHEL / openSUSE
+sudo dnf install https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet-0.2.0-1.x86_64.rpm
+
+# any distribution, from the static tarball
 curl -LO https://github.com/samgurung/wlctl-ethernet/releases/latest/download/wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl.tar.gz
 tar -xzf wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl.tar.gz
 sudo install -m 0755 wlctl-ethernet-0.2.0-x86_64-unknown-linux-musl/wlctl-ethernet /usr/local/bin/
+```
 
+On ARM, swap `amd64`/`x86_64` for `arm64`/`aarch64` in the file names. The
+binaries are statically linked against musl, so the tarball runs on any Linux
+distribution. Every release also ships a `checksums.txt`.
+
+```sh
 # from source
 git clone https://github.com/samgurung/wlctl-ethernet && cd wlctl-ethernet
 cargo build --release

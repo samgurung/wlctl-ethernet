@@ -86,12 +86,28 @@ jobs:
       - name: Build
         run: cross build --locked --release --target ${{ matrix.target }}
 
-      - name: Package
+      - name: Install nfpm
+        env:
+          NPFM_VERSION: 2.49.0
         run: |
           set -euo pipefail
-          version="${{ needs.check.outputs.version }}"
-          name="wlctl-ethernet-${version}-${{ matrix.target }}"
+          curl -fsSL -o nfpm.tar.gz \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NPFM_VERSION}/nfpm_${NPFM_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf nfpm.tar.gz nfpm
+          sudo install -m 0755 nfpm /usr/local/bin/nfpm
+          nfpm --version
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
           bin="target/${{ matrix.target }}/release/wlctl-ethernet"
+          case "${{ matrix.target }}" in
+            x86_64-*) nfpm_arch=amd64 ;;
+            aarch64-*) nfpm_arch=arm64 ;;
+            *) echo "::error::unknown target ${{ matrix.target }}"; exit 1 ;;
+          esac
 
           file "$bin"
           # A static musl build must not depend on the host glibc.
@@ -100,10 +116,28 @@ jobs:
             exit 1
           fi
 
-          mkdir -p "dist/$name"
-          install -m 0755 "$bin" "dist/$name/wlctl-ethernet"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
+          name="wlctl-ethernet-${VERSION}-${{ matrix.target }}"
+          # Stage the tarball outside dist/ so only the archive itself (not the
+          # unpacked tree) becomes a release asset.
+          staging="$(mktemp -d)"
+          mkdir -p "dist"
+          mkdir -p "$staging/$name"
+          install -m 0755 "$bin" "$staging/$name/wlctl-ethernet"
+          tar -C "$staging" -czf "dist/$name.tar.gz" "$name"
+
+          # The .deb and .rpm package the same static binary from a directory
+          # laid out the way .nfpm.yaml expects.
+          pkgstage="$(mktemp -d)"
+          install -m 0755 "$bin" "$pkgstage/wlctl-ethernet"
+          cp Readme.md LICENSE "$pkgstage/"
+          ( cd "$pkgstage" \
+            && NPFM_ARCH="$nfpm_arch" nfpm package \
+                 --config "$GITHUB_WORKSPACE/.nfpm.yaml" \
+                 --packager deb --target . \
+            && NPFM_ARCH="$nfpm_arch" nfpm package \
+                 --config "$GITHUB_WORKSPACE/.nfpm.yaml" \
+                 --packager rpm --target . )
+          mv "$pkgstage"/*.deb "$pkgstage"/*.rpm dist/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -127,6 +161,15 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Write checksums
+        run: |
+          set -euo pipefail
+          cd artifacts
+          # One manifest for the whole release, generated after the per-target
+          # artifacts are merged so both architectures appear together.
+          sha256sum *.tar.gz *.deb *.rpm | sort -k2 > checksums.txt
+          cat checksums.txt
 
       - name: Create release
         uses: softprops/action-gh-release@v3
