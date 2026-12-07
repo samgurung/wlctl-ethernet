@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Ethernet is now the default view and the app starts on machines with no WiFi
+  adapter; WiFi Station/AP remain selectable with `Ctrl+R` when hardware exists
+- Wired connection manager: list saved `802-3-ethernet` profiles with live
+  state, connect/disconnect, autoconnect toggle and deletion with confirmation
+- Wired connection editor (`n` / `e`) for profile name, interface binding,
+  cloned MAC, MTU, IPv4/IPv6 method, static addresses, gateway, DNS, search
+  domains, static routes, route metric and DHCP options. Changes are written
+  with NetworkManager's `AddConnection`/`Update` D-Bus calls and reactivated
+- `wlctl-ethernet doctor` falls back to the wired device on systems without WiFi
+
+### Changed
+- Default config `mode` is `ethernet`; new `[ethernet]` section binds the
+  `new`, `edit`, `delete` and `autoconnect` shortcuts
+- Binary is named `wlctl-ethernet` (the library crate keeps the `wlctl` name)
+
 ## [0.1.10] - 2026-08-20
 
 ### Added

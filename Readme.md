@@ -1,144 +1,134 @@
 <div align="center">
-  <h1>wlctl</h1>
-  <p>WiFi TUI for NetworkManager.</p>
-
-  [![CI](https://github.com/aashish-thapa/wlctl/actions/workflows/ci.yaml/badge.svg)](https://github.com/aashish-thapa/wlctl/actions/workflows/ci.yaml)
-  [![Crates.io](https://img.shields.io/crates/v/wlctl.svg)](https://crates.io/crates/wlctl)
-  [![Downloads](https://img.shields.io/crates/d/wlctl.svg)](https://crates.io/crates/wlctl)
-  [![License](https://img.shields.io/crates/l/wlctl.svg)](https://github.com/aashish-thapa/wlctl/blob/main/LICENSE)
+  <h1>wlctl-ethernet</h1>
+  <p>Ethernet-first TUI for NetworkManager — for desktops with no WiFi card.</p>
 </div>
-
-
-![demo](https://github.com/user-attachments/assets/7730eb31-b7a1-4fce-8882-d04a05cc666c)
-
-
-
 
 ## Why
 
-[impala](https://github.com/pythops/impala) is a great wifi TUI but it talks to `iwd`. If your distro already runs NetworkManager (most do — GNOME, KDE, Ubuntu, Fedora, Pop, …), you can't drop impala in without ripping the stack out. wlctl keeps the impala UX and points it at NetworkManager, so it just works alongside what your DE is already doing.
+`wlctl` was a WiFi TUI built on NetworkManager. This fork keeps its UI and
+NetworkManager integration but turns the wired connection into the main event:
+you can list, create, edit, activate and delete Ethernet profiles without
+leaving the terminal. It starts normally on a machine with **no WiFi device at
+all** — the upstream app refused to launch there.
+
+Everything is done over NetworkManager's D-Bus API. No `nmcli`, no hand-editing
+`/etc/NetworkManager/system-connections`, and the profiles you create show up in
+the GNOME/KDE network settings GUI (and vice versa).
 
 ## Features
 
-- Station and Access Point modes
-- WPA Enterprise (802.1X)
-- Multiple adapters — pick which one to drive, switch on the fly
-- VPN connections — toggle, manage autoconnect, and delete saved VPN / WireGuard profiles, like nmtui; an active tunnel shows as a badge in the top-right
-- `wlctl doctor` — walks rfkill, driver, association, IP, DHCP, gateway, DNS, internet
-- QR code sharing, hidden networks, speed test
-- Vim keys, every binding configurable
+- **Wired connection manager** (default view): saved Ethernet profiles, live
+  link state, interface/IP summary, connect/disconnect, autoconnect, delete.
+- **Connection editor** covering the settings people actually change in the NM
+  GUI: profile name, interface binding, autoconnect, cloned MAC, MTU, IPv4/IPv6
+  method (automatic / manual / link-local / shared / disabled / ignored),
+  static addresses, gateway, DNS servers, search domains, static routes, route
+  metric and the usual DHCP options.
+- Works with **no WiFi hardware**; WiFi Station/AP modes are still available via
+  `Ctrl+R` on machines that do have an adapter.
+- VPN / WireGuard modal, QR sharing, hidden networks, speed test and the
+  `doctor` diagnostic command are inherited from upstream.
+- Every shortcut is rebindable.
 
 ## Install
 
 ```sh
-# crates.io
-cargo install wlctl
-
-# Arch (AUR)
-yay -S wlctl-bin
+# from source
+git clone https://github.com/samgurung/wlctl-ethernet && cd wlctl-ethernet
+cargo build --release
 
 # Nix (run without installing)
-nix run github:aashish-thapa/wlctl
-
-# from source
-git clone https://github.com/aashish-thapa/wlctl && cd wlctl
-cargo build --release
+nix run github:samgurung/wlctl-ethernet
 ```
 
-On NixOS, add the flake as an input and use `wlctl.packages.${system}.default`, or drop it into a shell with `nix shell github:aashish-thapa/wlctl`.
-
-Needs NetworkManager running. [Nerd Fonts](https://www.nerdfonts.com/) optional, for icons.
+Requires a running NetworkManager. Nerd Fonts are optional, for icons.
 
 ## Usage
 
-`wlctl` to launch the TUI. `wlctl doctor` when something's broken and you want to know which layer.
+`wlctl-ethernet` opens the wired view. `wlctl-ethernet doctor` diagnoses the
+active link (WiFi if present, otherwise Ethernet).
 
-### Global
+### Wired connections (default view)
 
 | Action | Key |
 |---|---|
-| Switch panel | `Tab` / `Shift+Tab` |
 | Move | `j` `k` / arrows |
-| Switch adapter mode (Station ↔ AP) | `Ctrl+R` |
+| Connect / disconnect | `Enter` / `Space` |
+| New connection | `n` |
+| Edit selected connection | `e` |
+| Delete selected connection (confirm `y`/`n`) | `d` |
+| Toggle autoconnect | `t` |
+| Switch view (Ethernet / Station / AP) | `Ctrl+R` |
 | VPN connections | `v` |
-| Quit | `q` / `Ctrl+C` |
-| Dismiss popup | `Esc` |
-
-### Known networks
-
-| Action | Key |
-|---|---|
-| Connect / disconnect | `Space` or `Enter` |
-| Toggle auto-connect | `t` |
-| Forget network | `d` |
-| Make this the internet path | `u` |
-| Show all | `a` |
-| QR share | `p` |
-| Speed test (needs `speedtest-cli`) | `Shift+S` |
-
-When both WiFi and Ethernet are up, the link NetworkManager is actually routing internet over is highlighted in green, and the box footer spells it out (`󰖟 Internet: WiFi · <ssid>`). Press `u` on the Ethernet row or the connected WiFi to switch the default route to it (the other link stays up).
-
-The Device box footer shows the active adapter's LAN IP (e.g. `󰩟 wlan0 · 192.168.1.20`) so you can SSH in without running `ip addr`.
-
-### New networks
-
-| Action | Key |
-|---|---|
-| Connect / disconnect | `Space` or `Enter` |
-| Connect to hidden | `h` |
-| Filter by name | `/` |
-| Show all | `a` |
-
-Press `/` to filter the scan list by SSID as you type; `Enter` keeps the filter, `Esc` clears it.
-
-### VPN connections (open with `v`)
-
-| Action | Key |
-|---|---|
-| Toggle on / off | `Space` or `Enter` |
-| Toggle autoconnect | `a` |
-| Delete profile (confirm `y`/`n`) | `d` |
-| Import a WireGuard config | `i` |
-| Close | `Esc` |
-
-The selected tunnel's assigned IP and uptime show below the list while it's up.
-
-**Importing WireGuard configs**: press `i`, then either **paste the whole config** (most providers — Proton, Mullvad — just hand you the text) or type a path to a `.conf` file, and press Enter. wlctl parses it and creates a NetworkManager profile — no `nmcli` needed. Pasted configs are named after the server endpoint; file imports after the file name. `~` is expanded in paths. The profile is added without auto-connecting; toggle it on with Enter. OpenVPN `.ovpn` files aren't supported here — import those with `nmcli connection import type openvpn file <path>` (requires the `NetworkManager-openvpn` plugin).
-
-### Device panel
-
-| Action | Key |
-|---|---|
-| Adapter info | `i` |
-| Toggle power | `o` |
 | Doctor | `?` |
+| Quit | `q` / `Ctrl+C` |
 
-### Station mode
+The connection table shows the active profile with `●`, its interface, the
+IPv4 method/address, state (`up`, `connecting`, `down`) and whether NM connects
+it automatically. The **Link** panel below lists detected Ethernet interfaces
+and the live IP/gateway/DNS of the active one.
+
+### Connection editor
+
+Press `n` for a new profile or `e` to edit the selected one. The editor has
+three tabs: **Identity**, **IPv4** and **IPv6**.
 
 | Action | Key |
 |---|---|
-| Scan | `s` |
+| Next / previous field | `Tab` / `Shift+Tab` |
+| Next / previous tab | `PageDown` / `PageUp` (or `Ctrl+2` / `Ctrl+3`) |
+| Change a choice (method, autoconnect, interface, send-hostname) | `←` / `→` or `Space` |
+| Type a value | any character; paste works too |
+| Save and apply | `Enter` |
+| Cancel | `Esc` |
 
-### Access Point mode
+Field formats:
 
-| Action | Key |
-|---|---|
-| Start AP | `n` |
-| Stop AP | `x` |
+- **Addresses**: comma-separated `address/prefix`, e.g.
+  `192.168.1.20/24, 192.168.1.21/24`.
+- **DNS servers / search domains**: comma-separated values.
+- **Static routes**: semicolon-separated `destination/prefix, next-hop, metric`;
+  leave the next-hop blank for an on-link route. Example:
+  `10.0.0.0/24, , ;192.168.5.0/24, 192.168.1.1, 100`.
+- **Cloned MAC**: six colon-separated hex bytes, or `random` / `stable`.
+- **Interface**: empty means "any Ethernet device"; `←`/`→` cycles detected
+  interfaces, `Backspace` clears it.
+
+Saving updates the profile through NetworkManager and reactivates it if it was
+already up, so manual IP/DNS/route changes take effect immediately. Validation
+happens before anything is written and the error is shown in the editor.
+
+### WiFi modes (optional)
+
+On a machine with a WiFi adapter, `Ctrl+R` switches to the upstream **Station**
+and **Access Point** views. Their original keybindings are unchanged: `s` to
+scan, `Space`/`Enter` to connect, `t` autoconnect, `d` forget, `p` QR share,
+`u` choose which link carries the default route, and so on.
+
+### Doctor
+
+`wlctl-ethernet doctor` walks driver → interface → IP → DNS → gateway →
+internet → connectivity. Checks that only apply to WiFi (rfkill, association)
+are skipped for a wired link instead of reported as failures.
 
 ## Config
 
-`~/.config/wlctl/config.toml`. All keys rebindable.
+`~/.config/wlctl/config.toml`. All keys rebindable; missing keys fall back to
+the defaults below.
 
 ```toml
+# ethernet is the default; station/ap require WiFi hardware
+mode = "ethernet"
 switch = "r"
-mode = "station"
 esc_quit = false
 vpn = "v"
-
-# How often to re-read NetworkManager state, in milliseconds.
-# Raise it to trade responsiveness for less background work.
 refresh_interval_ms = 1000
+
+[ethernet]
+new = "n"
+edit = "e"
+delete = "d"
+autoconnect = "t"
 
 [device]
 infos = "i"
@@ -146,7 +136,7 @@ toggle_power = "o"
 doctor = "?"
 
 [station]
-toggle_scanning = "s"
+start_scanning = "s"
 
 [station.known_network]
 toggle_autoconnect = "t"
@@ -161,24 +151,16 @@ show_all = "a"
 connect_hidden = "h"
 filter = "/"
 
-[access_point]
+[ap]
 start = "n"
 stop = "x"
 ```
 
-## vs. impala
-
-|  | impala | wlctl |
-|---|---|---|
-| Backend | iwd | NetworkManager |
-| Coexists with default desktop network stack | no | yes |
-| Multi-adapter selector | — | yes |
-| VPN connection toggle | — | yes |
-| `doctor` subcommand | — | yes |
-
 ## Credits
 
-Forked from [pythops/impala](https://github.com/pythops/impala). UI and architecture are theirs.
+Forked from [aashish-thapa/wlctl](https://github.com/aashish-thapa/wlctl),
+which was in turn forked from [pythops/impala](https://github.com/pythops/impala).
+UI and architecture are theirs.
 
 ## License
 
